@@ -1,5 +1,5 @@
 # Setup (Windows 11)
-- NVIDIA driver 580.88 (newer drivers crash rtx.scenedb.plugin.dll; disable driver auto-updates)
+- NVIDIA driver 580.88 (wary  for auto updates)
 - Python 3.11, then:
   python -m venv .venv ; .\.venv\Scripts\Activate.ps1
   pip install "isaacsim[all,extscache]==5.1.0" --extra-index-url https://pypi.nvidia.com
