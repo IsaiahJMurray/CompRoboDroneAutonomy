@@ -26,3 +26,14 @@ gym.register(
         "skrl_cfg_entry_point": f"{agents.__name__}:skrl_ppo_cfg.yaml",
     },
 )
+
+# This is our camera environment, which is used for training the camera agent.
+gym.register(
+    id="Race-Quad-Cam-v0",
+    entry_point=f"{__name__}.quadcopter_env:QuadcopterCamEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.quadcopter_env:QuadcopterCamEnvCfg",
+        "skrl_cfg_entry_point": f"{agents.__name__}:skrl_camera_ppo_cfg.yaml",
+    }
+)

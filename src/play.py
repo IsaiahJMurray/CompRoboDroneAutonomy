@@ -8,6 +8,9 @@ Script to play a checkpoint of an RL agent from skrl.
 
 Visit the skrl documentation (https://skrl.readthedocs.io) to see the examples structured in
 a more user-friendly way.
+
+
+This hasn't been updated significantly from IsaacLab's original play.py script, but it has been modified to allow for the camera to be used in the environment, and to allow for the maximum number of obstacles to be present in the environment. This is useful for showing off the agent's performance in a more realistic setting.
 """
 
 """Launch Isaac Sim Simulator first."""
@@ -16,10 +19,13 @@ import argparse
 import sys
 
 from isaaclab.app import AppLauncher
+from lidar_overlay import LidarOverlay
 
 # add argparse arguments
 parser = argparse.ArgumentParser(description="Play a checkpoint of an RL agent from skrl.")
 parser.add_argument("--video", action="store_true", default=False, help="Record videos during training.")
+parser.add_argument("--lidar_overlay", action="store_true", default=False, help="Overlay the ToF depth map on video frames.")
+
 parser.add_argument("--video_length", type=int, default=200, help="Length of the recorded video (in steps).")
 parser.add_argument(
     "--disable_fabric", action="store_true", default=False, help="Disable fabric and use USD I/O operations."
@@ -134,7 +140,11 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, expe
     # override configurations with non-hydra CLI arguments
     env_cfg.scene.num_envs = args_cli.num_envs if args_cli.num_envs is not None else env_cfg.scene.num_envs
     env_cfg.sim.device = args_cli.device if args_cli.device is not None else env_cfg.sim.device
-
+    # We need to render trees when showing the playbaxck of our protocols, also want to set the camera up apropriately
+    env_cfg.render_trees = True
+    env_cfg.pov_cam = env_cfg.pov_cam or args_cli.lidar_overlay
+    if env_cfg.pov_cam:
+        env_cfg.scene.clone_in_fabric = False
     # configure the ML framework into the global skrl variable
     if args_cli.ml_framework.startswith("jax"):
         skrl.config.jax.backend = "jax" if args_cli.ml_framework == "jax" else "numpy"
@@ -172,9 +182,15 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, expe
     # create isaac environment
     env = gym.make(args_cli.task, cfg=env_cfg, render_mode="rgb_array" if args_cli.video else None)
 
+    #This forces the environment to have the maximum number of obstacles, so that we can see the full forest at playback
+    env_cfg.min_obstacles = env_cfg.num_obstacles
     # convert to single-agent instance if required by the RL algorithm
     if isinstance(env.unwrapped, DirectMARLEnv) and algorithm in ["ppo"]:
         env = multi_agent_to_single_agent(env)
+
+    # Just shows our lidar overlay on the video
+    if args_cli.lidar_overlay:
+        env = LidarOverlay(env)
 
     # get environment (step) dt for real-time evaluation
     try:
