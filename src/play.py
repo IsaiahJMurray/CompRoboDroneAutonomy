@@ -27,6 +27,7 @@ parser.add_argument("--video", action="store_true", default=False, help="Record 
 parser.add_argument("--lidar_overlay", action="store_true", default=False, help="Overlay the ToF depth map on video frames.")
 
 parser.add_argument("--video_length", type=int, default=200, help="Length of the recorded video (in steps).")
+parser.add_argument("--eval_steps", type=int, default=0, help="Run this many steps, print the reach rate and exit.")
 parser.add_argument(
     "--disable_fabric", action="store_true", default=False, help="Disable fabric and use USD I/O operations."
 )
@@ -225,6 +226,22 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, expe
     # set agent to evaluation mode
     runner.agent.set_running_mode("eval")
 
+    # count episode outcomes before the env resets them
+    # We change this a bit to better count the number of episodes that die, reach, or timeout
+    counts = {"reached": 0, "died": 0, "timeout": 0}
+    if args_cli.eval_steps:
+        base = env.unwrapped
+        get_dones = base._get_dones
+
+        def counted_dones():
+            out = get_dones()
+            counts["reached"] += int(base._reached.sum())
+            counts["died"] += int(base._died.sum())
+            counts["timeout"] += int((out[1] & ~out[0]).sum())
+            return out
+
+        base._get_dones = counted_dones
+
     # reset environment
     obs, _ = env.reset()
     timestep = 0
@@ -248,6 +265,14 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, expe
             timestep += 1
             # exit the play loop after recording one video
             if timestep == args_cli.video_length:
+                break
+        if args_cli.eval_steps:
+            timestep += 1
+            if timestep == args_cli.eval_steps:
+                total = counts["reached"] + counts["died"] + counts["timeout"]
+                print(f"EVAL episodes={total} reached={counts['reached']} died={counts['died']} timeout={counts['timeout']} "
+                      f"reach={100 * counts['reached'] / max(total, 1):.1f}% "
+                      f"blank={float(env.unwrapped._cam_metrics.get('cam_blank_frac', 0)):.3f}", flush=True)
                 break
 
         # time delay for real-time evaluation

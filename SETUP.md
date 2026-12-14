@@ -1,10 +1,10 @@
 # Setup (Windows 11)
-- NVIDIA driver 580.88 (wary  for auto updates)
+- NVIDIA driver 580.88 VERY IMPORTANT (wary  for auto updates)
 - Python 3.11, then:
   python -m venv .venv ; .\.venv\Scripts\Activate.ps1
   pip install "isaacsim[all,extscache]==5.1.0" --extra-index-url https://pypi.nvidia.com
   pip install torch==2.7.0 torchvision --index-url https://download.pytorch.org/whl/cu128
-- git clone https://github.com/isaac-sim/IsaacLab.git ; git -C IsaacLab checkout <COMMIT>
+- git clone https://github.com/isaac-sim/IsaacLab.git ; git -C IsaacLab checkout v2.3.2
 - pip install setuptools==75.8.0 wheel ; pip install flatdict==4.0.1 --no-build-isolation
 - pip install -e IsaacLab\source\isaaclab -e IsaacLab\source\isaaclab_assets -e IsaacLab\source\isaaclab_tasks -e IsaacLab\source\isaaclab_rl[skrl]
 - pip install -r requirements.txt   (do this LAST; isaaclab installs bump packaging)

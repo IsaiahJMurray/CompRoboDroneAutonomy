@@ -23,6 +23,7 @@ from isaaclab.envs import ViewerCfg
 from isaaclab.assets import RigidObjectCfg, RigidObjectCollection, RigidObjectCollectionCfg
 from isaaclab.utils.math import quat_apply
 from isaaclab.sensors import TiledCamera, TiledCameraCfg
+from . import realism
 from .ranges import ray_cylinder_ranges
 from .tof_sensor import apply_limits_and_noise, zone_geometry, zone_max_range
 ##
@@ -75,9 +76,15 @@ class QuadcopterEnvCfg(DirectRLEnvCfg):
     motor_alpha: float = 0.6          # lag filter, roughly a 40 ms time constant at dt = 0.02
     action_rate_scale: float = -0.5
     render_trees: bool = False
+    realistic_scene: bool = False    # textures, sky and sun; physics and ToF unchanged
+    camera_effects: bool = False     # noise, exposure error and motion blur on the camera drone's image
+    cam_noise_std: float = 0.02      # per-pixel noise (with camera_effects)
+    cam_light: float = 1.0           # < 1 darkens the image before noise is added (with camera_effects)
 
     # onboard POV camera, for playback video only (needs --enable_cameras); off during training
     pov_cam: bool = False
+    cam_pitch_deg: float = 0.0       # + = camera tilted up relative to the body
+    cam_hfov_deg: float = 0.0        # > 0 overrides the focal length
     pov_cam_cfg: TiledCameraCfg = TiledCameraCfg(
         prim_path="/World/envs/env_.*/Robot/body/pov_cam",
         offset=TiledCameraCfg.OffsetCfg(pos=(0.03, 0.0, 0.0), rot=(1.0, 0.0, 0.0, 0.0), convention="world"),
@@ -158,6 +165,7 @@ class QuadcopterEnvCfg(DirectRLEnvCfg):
 class QuadcopterCamEnvCfg(QuadcopterEnvCfg):
     # we downscale cheap global shutter camera to a grayscale 48x48 image, which is then fed to a CNN policy
     observation_space = {"state": 12, "camera": [48,48,1]}
+    cam_res: int = 48               # square image side; overrides the sizes above and below
     render_trees: bool = True
     pov_cam: bool = True
 
@@ -260,8 +268,18 @@ class QuadcopterEnv(DirectRLEnv):
         self.cfg.terrain.env_spacing = self.scene.cfg.env_spacing
         self._terrain = self.cfg.terrain.class_type(self.cfg.terrain)
         self._setup_forest()
+        # This enables the realism materials.
+        if self.cfg.realistic_scene:
+            realism.apply_materials()
+
+        # this allows for changing the camera pitch, i tested this and found that 30 degrees of pitch performed worse
         if self.cfg.pov_cam:
-            self._pov = TiledCamera(self.cfg.pov_cam_cfg)
+            cam = self.cfg.pov_cam_cfg
+            half = math.radians(self.cfg.cam_pitch_deg) / 2
+            cam.offset.rot = (math.cos(half), 0.0, -math.sin(half), 0.0)
+            if self.cfg.cam_hfov_deg > 0:
+                cam.spawn.focal_length = cam.spawn.horizontal_aperture / 2 / math.tan(math.radians(self.cfg.cam_hfov_deg) / 2)
+            self._pov = TiledCamera(cam)
         # clone and replication for parallel sims
         self.scene.clone_environments(copy_from_source=False)
         if self.cfg.pov_cam:
@@ -271,8 +289,11 @@ class QuadcopterEnv(DirectRLEnv):
         if self.device == "cpu":
             self.scene.filter_collisions(global_prim_paths=[self.cfg.terrain.prim_path])
         # add lights :)
-        light_cfg = sim_utils.DomeLightCfg(intensity=2000.0, color=(0.75, 0.75, 0.75))
-        light_cfg.func("/World/Light", light_cfg)
+        if self.cfg.realistic_scene:
+            realism.add_lights()
+        else:
+            light_cfg = sim_utils.DomeLightCfg(intensity=2000.0, color=(0.75, 0.75, 0.75))
+            light_cfg.func("/World/Light", light_cfg)
 
     def _setup_forest(self):
         if not self.cfg.render_trees:
@@ -288,7 +309,8 @@ class QuadcopterEnv(DirectRLEnv):
                     height = self.cfg.obstacle_height,
                     collision_props = sim_utils.CollisionPropertiesCfg(collision_enabled=False),
                     rigid_props = sim_utils.RigidBodyPropertiesCfg(kinematic_enabled=True),
-                    visual_material = sim_utils.PreviewSurfaceCfg(diffuse_color=(0.4, 0.3, 0.2)),
+                    # Had to add this to enable the realistic materials, otherwise the trees are just clear cylinders
+                    visual_material = None if self.cfg.realistic_scene else sim_utils.PreviewSurfaceCfg(diffuse_color=(0.4, 0.3, 0.2)),
                 ),
                 init_state = RigidObjectCfg.InitialStateCfg(pos=(0.0, 0.0, self.cfg.obstacle_height/2)),
             )
@@ -527,9 +549,25 @@ class QuadcopterCamEnv(QuadcopterEnv):
     cfg: QuadcopterCamEnvCfg
 
     def __init__(self, cfg: QuadcopterCamEnvCfg, render_mode: str | None = None, **kwargs):
+        # Overrides the observation spafe to include the camera image
+        cfg.observation_space = {"state": 12, "camera": [cfg.cam_res, cfg.cam_res, 1]}
+        cfg.pov_cam_cfg.width = cfg.cam_res
+        cfg.pov_cam_cfg.height = cfg.cam_res
         super().__init__(cfg, render_mode, **kwargs)
         self._blank_frames = torch.zeros((), device=self.device)
         self._total_frames = 0
+        self._effects = None
+        # This applies the camera effects if enabled. This means noise + blur which is impotant for gneralization.
+        if self.cfg.camera_effects:
+            spawn = self.cfg.pov_cam_cfg.spawn
+            hfov = math.degrees(2*math.atan(spawn.horizontal_aperture/2/spawn.focal_length))
+            self._effects = realism.CameraEffects(self.num_envs, self.device, hfov, self.cfg.pov_cam_cfg.width,
+                                                  noise_std=self.cfg.cam_noise_std, light=self.cfg.cam_light)
+
+    def _reset_idx(self, env_ids: torch.Tensor | None):
+        super()._reset_idx(env_ids)
+        if self._effects is not None:
+            self._effects.resample(self._robot._ALL_INDICES if env_ids is None else env_ids)
 
     def _get_observations(self) -> dict:
         # Copilot gave me this really clean way to convert the RGB camera image to grayscale, and then return it as part of the observation dictionary.
@@ -542,4 +580,12 @@ class QuadcopterCamEnv(QuadcopterEnv):
         self._blank_frames += blank.sum()
         self._total_frames += blank.numel()
         self._cam_metrics = {"cam_blank_frac": self._blank_frames / self._total_frames}
+        # I added this because I was losing runs to the camera returning blank frames
+        # I also finally found what the issue was, it happens when i run independent tests across both GPUs instead of running a single test across both
+        if self._total_frames == 50 * blank.numel() and self._cam_metrics["cam_blank_frac"].item() > 0.02:
+            raise RuntimeError("camera is returning blank frames")
+        # This appleis the camera effect
+        if self._effects is not None:
+            gray = self._effects(gray, self._robot.data.root_ang_vel_b)
+        self._policy_gray = gray
         return {"policy": {"state": self._get_state(), "camera": gray}}

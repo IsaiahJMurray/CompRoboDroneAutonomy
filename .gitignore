@@ -16,3 +16,9 @@ events.out.tfevents.*
 .vscode/
 .idea/
 Thumbs.db
+
+# local or regenerated files
+sensor_views/*.npz
+sensor_views/*.log
+src/drone_race/textures/
+videos/
